@@ -2,7 +2,7 @@ module github.com/umono-cms/cli
 
 go 1.26.0
 
-toolchain go1.26.12
+toolchain go1.27.5
 
 require (
 	github.com/google/go-github/v68 v68.0.0
