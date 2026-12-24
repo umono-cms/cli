@@ -98,7 +98,6 @@ func install(client *download.Client, project Project, w io.Writer) (string, err
 		SetValue("SESSION_DRIVER", "memory").
 		AddBlankLine().
 		SetValue("PORT", project.Port).
-		SetValue("DSN", "umono.db").
 		AddBlankLine().
 		SetValue("USERNAME", "").
 		SetValue("PASSWORD", "").
