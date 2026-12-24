@@ -1,8 +1,10 @@
 package devserver
 
 import (
+	"context"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,7 +14,7 @@ import (
 	"time"
 )
 
-// startTimeout bounds the wait for .dev/server to listen.
+// startTimeout bounds the wait for the first answer of .dev/server.
 const startTimeout = 30 * time.Second
 
 // stopTimeout is how long Stop waits after the interrupt before it kills the
@@ -34,8 +36,16 @@ type Server struct {
 // which the CLI picks on every start, with UMONO_THEME_DEV set to the
 // absolute path of projectDir: Umono opens its dev mode only with it. The
 // server's output goes to .dev/server/umono.log. Start returns when the
-// server listens. A server that exits before shows the end of its log.
+// server answers an HTTP request, whatever the status: Umono takes its port
+// before the rest of its startup, so an open port does not mean that it has
+// started. A server that exits before, or does not answer in startTimeout,
+// shows the end of its log.
 func Start(projectDir string) (*Server, error) {
+	return start(projectDir, startTimeout)
+}
+
+// start starts the server and waits up to timeout for its first answer.
+func start(projectDir string, timeout time.Duration) (*Server, error) {
 	root, err := filepath.Abs(projectDir)
 	if err != nil {
 		return nil, err
@@ -67,23 +77,51 @@ func Start(projectDir string) (*Server, error) {
 		close(s.done)
 	}()
 
-	addr := fmt.Sprintf("127.0.0.1:%d", port)
-	deadline := time.Now().Add(startTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	answered := make(chan struct{})
+	go func() {
+		if waitForAnswer(ctx, s.URL) {
+			close(answered)
+		}
+	}()
+
+	select {
+	case <-answered:
+		return s, nil
+	case <-s.done:
+		return nil, fmt.Errorf(".dev/server exited: %v\n%s", s.err, logTail(logPath))
+	case <-ctx.Done():
+		s.Stop()
+		return nil, fmt.Errorf(".dev/server did not answer within %s\n%s", timeout, logTail(logPath))
+	}
+}
+
+// waitForAnswer reports whether url answered an HTTP request before ctx is
+// done. Any response, whatever its status, is an answer.
+func waitForAnswer(ctx context.Context, url string) bool {
+	client := &http.Client{
+		Transport: &http.Transport{DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	for {
-		if conn, err := net.DialTimeout("tcp", addr, time.Second); err == nil {
-			conn.Close()
-			return s, nil
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return false
+		}
+		resp, err := client.Do(req)
+		if err == nil {
+			resp.Body.Close()
+			return true
 		}
 		select {
-		case <-s.done:
-			return nil, fmt.Errorf(".dev/server exited: %v\n%s", s.err, logTail(logPath))
-		default:
+		case <-ctx.Done():
+			return false
+		case <-time.After(100 * time.Millisecond):
 		}
-		if time.Now().After(deadline) {
-			s.Stop()
-			return nil, fmt.Errorf(".dev/server did not listen within %s\n%s", startTimeout, logTail(logPath))
-		}
-		time.Sleep(100 * time.Millisecond)
 	}
 }
 
