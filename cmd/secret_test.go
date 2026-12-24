@@ -471,6 +471,216 @@ func TestSecretRotateRotatesWithACLIAtTheProjectMinimum(t *testing.T) {
 	}
 }
 
+func TestSecretRotateIgnoresDSN(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "umono"), []byte("binary"), 0o755); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	oldKey, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey() error = %v", err)
+	}
+	oldSecret, err := crypto.New(oldKey, []byte(umonoSecretCryptoInfo))
+	if err != nil {
+		t.Fatalf("crypto.New() error = %v", err)
+	}
+
+	envContent := "UMONO_SECRET=" + oldKey.String() + "\nAPP_ENV=prod\nDSN=copy.db\n"
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(envContent), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	plaintexts := map[string][]byte{
+		"alpha": []byte("first secret"),
+		"beta":  []byte("second secret"),
+	}
+	writeSecretsDB(t, filepath.Join(dir, "umono.db"), oldSecret, plaintexts)
+
+	dbBytes, err := os.ReadFile(filepath.Join(dir, "umono.db"))
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "copy.db"), dbBytes, 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	withWorkingDir(t, dir, func() {
+		var output bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&output)
+
+		if err := runSecretRotate(cmd); err != nil {
+			t.Fatalf("runSecretRotate() error = %v", err)
+		}
+		if strings.Contains(output.String(), "DSN") {
+			t.Fatalf("output = %q, want it not to mention DSN", output.String())
+		}
+	})
+
+	newSecretHex, ok, err := envFileValue(filepath.Join(dir, ".env"), "UMONO_SECRET")
+	if err != nil {
+		t.Fatalf("envFileValue() error = %v", err)
+	}
+	if !ok {
+		t.Fatal("UMONO_SECRET missing from .env")
+	}
+	newKey, err := crypto.ParseHexString(newSecretHex)
+	if err != nil {
+		t.Fatalf("ParseHexString() error = %v", err)
+	}
+	newSecret, err := crypto.New(newKey, []byte(umonoSecretCryptoInfo))
+	if err != nil {
+		t.Fatalf("crypto.New() error = %v", err)
+	}
+
+	rows := readSecretRows(t, filepath.Join(dir, "umono.db"))
+	if len(rows) != len(plaintexts) {
+		t.Fatalf("secrets rows = %d, want %d", len(rows), len(plaintexts))
+	}
+	for id, ciphertext := range rows {
+		plaintext, err := newSecret.Decrypt(ciphertext, []byte(id))
+		if err != nil {
+			t.Fatalf("new secret decrypt record %q error = %v", id, err)
+		}
+		if !bytes.Equal(plaintext, plaintexts[id]) {
+			t.Fatalf("plaintext for %q = %q, want %q", id, plaintext, plaintexts[id])
+		}
+	}
+
+	gotCopy, err := os.ReadFile(filepath.Join(dir, "copy.db"))
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	if !bytes.Equal(gotCopy, dbBytes) {
+		t.Fatal("copy.db changed during rotation")
+	}
+
+	gotEnv, err := os.ReadFile(filepath.Join(dir, ".env"))
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	if !strings.Contains(string(gotEnv), "DSN=copy.db\n") {
+		t.Fatalf(".env content = %q, want it to still contain %q", string(gotEnv), "DSN=copy.db")
+	}
+}
+
+func TestSecretRotateWithoutDSN(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "umono"), []byte("binary"), 0o755); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	oldKey, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey() error = %v", err)
+	}
+	oldSecret, err := crypto.New(oldKey, []byte(umonoSecretCryptoInfo))
+	if err != nil {
+		t.Fatalf("crypto.New() error = %v", err)
+	}
+
+	envContent := "UMONO_SECRET=" + oldKey.String() + "\nAPP_ENV=prod\n"
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(envContent), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	plaintexts := map[string][]byte{
+		"alpha": []byte("first secret"),
+		"beta":  []byte("second secret"),
+	}
+	writeSecretsDB(t, filepath.Join(dir, "umono.db"), oldSecret, plaintexts)
+
+	withWorkingDir(t, dir, func() {
+		var output bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&output)
+
+		if err := runSecretRotate(cmd); err != nil {
+			t.Fatalf("runSecretRotate() error = %v", err)
+		}
+		if !strings.Contains(output.String(), "UMONO_SECRET rotated successfully") {
+			t.Fatalf("output = %q, want success message", output.String())
+		}
+	})
+
+	newSecretHex, ok, err := envFileValue(filepath.Join(dir, ".env"), "UMONO_SECRET")
+	if err != nil {
+		t.Fatalf("envFileValue() error = %v", err)
+	}
+	if !ok {
+		t.Fatal("UMONO_SECRET missing from .env")
+	}
+	newKey, err := crypto.ParseHexString(newSecretHex)
+	if err != nil {
+		t.Fatalf("ParseHexString() error = %v", err)
+	}
+	newSecret, err := crypto.New(newKey, []byte(umonoSecretCryptoInfo))
+	if err != nil {
+		t.Fatalf("crypto.New() error = %v", err)
+	}
+
+	rows := readSecretRows(t, filepath.Join(dir, "umono.db"))
+	if len(rows) != len(plaintexts) {
+		t.Fatalf("secrets rows = %d, want %d", len(rows), len(plaintexts))
+	}
+	for id, ciphertext := range rows {
+		plaintext, err := newSecret.Decrypt(ciphertext, []byte(id))
+		if err != nil {
+			t.Fatalf("new secret decrypt record %q error = %v", id, err)
+		}
+		if !bytes.Equal(plaintext, plaintexts[id]) {
+			t.Fatalf("plaintext for %q = %q, want %q", id, plaintext, plaintexts[id])
+		}
+	}
+}
+
+func TestSecretRotateWithoutDatabase(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "umono"), []byte("binary"), 0o755); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	oldKey, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey() error = %v", err)
+	}
+
+	envContent := "UMONO_SECRET=" + oldKey.String() + "\nDSN=umono.db\n"
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(envContent), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	withWorkingDir(t, dir, func() {
+		var output bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&output)
+
+		err := runSecretRotate(cmd)
+		if err == nil {
+			t.Fatal("runSecretRotate() error = nil, want a missing database error")
+		}
+		if !strings.Contains(err.Error(), "umono.db was not found") {
+			t.Fatalf("runSecretRotate() error = %v, want it to mention %q", err, "umono.db was not found")
+		}
+	})
+
+	gotEnv, err := os.ReadFile(filepath.Join(dir, ".env"))
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	if string(gotEnv) != envContent {
+		t.Fatalf(".env = %q, want %q", string(gotEnv), envContent)
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, ".env.old")); !os.IsNotExist(err) {
+		t.Fatalf(".env.old stat error = %v, want not exist", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "umono.db")); !os.IsNotExist(err) {
+		t.Fatalf("umono.db stat error = %v, want not exist", err)
+	}
+}
+
 func withWorkingDir(t *testing.T, dir string, fn func()) {
 	t.Helper()
 

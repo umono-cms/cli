@@ -18,6 +18,9 @@ import (
 
 const umonoSecretCryptoInfo = "umono-secrets"
 
+// databaseFile is the name of the database in the project directory. It cannot be configured.
+const databaseFile = "umono.db"
+
 var secretCmd = &cobra.Command{
 	Use:               "secret",
 	Short:             "Manage encryption secrets",
@@ -184,6 +187,13 @@ func runSecretRotate(cmd *cobra.Command) error {
 		return fmt.Errorf("failed to inspect .env.old: %w", err)
 	}
 
+	if _, err := os.Stat(filepath.Join(cwd, databaseFile)); err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("%s was not found in the current directory, UMONO_SECRET was not rotated", databaseFile)
+		}
+		return fmt.Errorf("failed to inspect %s: %w", databaseFile, err)
+	}
+
 	cmd.Println("Creating .env.old backup...")
 	if err := copyFile(envPath, backupPath); err != nil {
 		return fmt.Errorf("failed to create .env.old backup: %w", err)
@@ -197,21 +207,13 @@ func runSecretRotate(cmd *cobra.Command) error {
 		}
 	}()
 
-	cmd.Println("Reading current UMONO_SECRET and DSN...")
+	cmd.Println("Reading current UMONO_SECRET...")
 	oldSecretHex, ok, err := envFileValue(backupPath, "UMONO_SECRET")
 	if err != nil {
 		return fmt.Errorf("failed to read UMONO_SECRET from .env.old: %w", err)
 	}
 	if !ok {
 		return fmt.Errorf("UMONO_SECRET is not set in .env.old")
-	}
-
-	dsn, ok, err := envFileValue(backupPath, "DSN")
-	if err != nil {
-		return fmt.Errorf("failed to read DSN from .env.old: %w", err)
-	}
-	if !ok || dsn == "" {
-		return fmt.Errorf("DSN is not set in .env.old")
 	}
 
 	oldKey, err := crypto.ParseHexString(oldSecretHex)
@@ -224,7 +226,7 @@ func runSecretRotate(cmd *cobra.Command) error {
 	}
 
 	cmd.Println("Opening database...")
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open("sqlite", databaseFile)
 	if err != nil {
 		return fmt.Errorf("failed to open database: %w", err)
 	}
