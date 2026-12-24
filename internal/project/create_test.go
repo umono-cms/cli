@@ -62,6 +62,55 @@ func TestCreateWithVersionInstallsAnUnsignedOldRelease(t *testing.T) {
 	}
 }
 
+func TestCreateTakesDSNOnlyFromTheEnvExample(t *testing.T) {
+	tests := []struct {
+		name    string
+		tag     string
+		opts    downloadtest.Options
+		version string
+		env     string
+		wantDSN bool
+	}{
+		{
+			name: "without DSN",
+			tag:  "v0.11.0",
+			env:  "APP_ENV=\nPORT=\n",
+		},
+		{
+			name:    "with DSN",
+			tag:     "v0.10.3",
+			opts:    oldRelease,
+			version: "v0.10.3",
+			env:     "APP_ENV=\nDSN=umono.db\nPORT=\n",
+			wantDSN: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			files := releaseFiles("0.0.0")
+			files[".env.example"] = []byte(tc.env)
+			srv := downloadtest.NewWith(t, tc.tag, files, tc.opts)
+			project := newProject(t, tc.version)
+
+			var out bytes.Buffer
+			if err := createWith(fakeClient(t, srv), project, &out); err != nil {
+				t.Fatalf("createWith: %v", err)
+			}
+
+			env := readFile(t, filepath.Join(project.Path, ".env"))
+			hasDSN := strings.Contains(env, "\nDSN=umono.db\n")
+			if tc.wantDSN {
+				if !hasDSN {
+					t.Errorf(".env = %q, want it to contain the line %q", env, "DSN=umono.db")
+				}
+			} else if strings.Contains(env, "\nDSN=") {
+				t.Errorf(".env = %q, want it not to contain %q", env, "\nDSN=")
+			}
+		})
+	}
+}
+
 func TestCreateWithoutVersionRefusesAnUnsignedOldRelease(t *testing.T) {
 	srv := downloadtest.NewWith(t, "v0.10.3", releaseFiles("0.0.0"), oldRelease)
 	project := newProject(t, "")
